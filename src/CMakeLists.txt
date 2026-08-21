@@ -43,6 +43,14 @@ target_include_directories(asterisk-chan-quectel PRIVATE
     ${CMAKE_BINARY_DIR}/generated
 )
 
+# Bind the module's internal calls to its own definitions. Without this,
+# globals such as channel_new() are preemptible and get interposed by other
+# libraries loaded into the Asterisk process (libssh also exports
+# channel_new), which breaks every call. Hidden visibility on the target
+# (below) keeps such symbols out of the dynamic table in the first place;
+# -Bsymbolic-functions additionally covers any that must stay exported.
+target_link_options(asterisk-chan-quectel PRIVATE -Wl,-Bsymbolic-functions)
+
 target_compile_definitions(asterisk-chan-quectel PRIVATE
     _GNU_SOURCE
     HAVE_CONFIG_H
@@ -51,6 +59,7 @@ target_compile_definitions(asterisk-chan-quectel PRIVATE
 set_target_properties(asterisk-chan-quectel PROPERTIES
     LIBRARY_OUTPUT_NAME ${AST_MODULE}
     PREFIX ""
+    C_VISIBILITY_PRESET hidden
 )
 
 install(TARGETS asterisk-chan-quectel
