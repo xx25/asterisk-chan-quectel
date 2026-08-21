@@ -448,11 +448,98 @@ static void dev_manager_stop(struct public_state* const state)
 
 #/* */
 
+
+/* Prime the playback ring with silence and start the linked PCM pair.
+ *
+ * In UAC mode the channel's fd 0 is the ALSA capture poll descriptor. A capture
+ * stream left in PREPARED never becomes readable, so Asterisk never calls
+ * channel_read_uac(), so snd_pcm_mmap_readi() is never reached and the stream is
+ * never auto-started: the call is silent. Starting it directly is not enough
+ * either - icard and ocard are linked, so the start also starts playback, and an
+ * empty playback ring underruns immediately and snd_pcm_start() returns -EPIPE.
+ * Writing silence past start_threshold first makes the pair start cleanly.
+ */
+void pcm_prime_and_start(struct pvt* pvt)
+{
+    if (CONF_UNIQ(pvt, uac) <= TRIBOOL_FALSE || !pvt->icard || !pvt->ocard) {
+        return;
+    }
+
+    if (snd_pcm_state(pvt->icard) == SND_PCM_STATE_RUNNING && snd_pcm_state(pvt->ocard) == SND_PCM_STATE_RUNNING) {
+        return;
+    }
+
+    for (int i = 0; i < 2; ++i) {
+        snd_pcm_t* const card       = i ? pvt->icard : pvt->ocard;
+        const char* const card_desc = i ? "CAPTURE" : "PLAYBACK";
+        const snd_pcm_state_t st    = snd_pcm_state(card);
+
+        if (st == SND_PCM_STATE_XRUN || st == SND_PCM_STATE_SETUP) {
+            const int err = snd_pcm_prepare(card);
+            if (err < 0) {
+                ast_log(LOG_ERROR, "[%s][ALSA][%s] Prepare before start failed: %s\n", PVT_ID(pvt), card_desc, snd_strerror(err));
+                return;
+            }
+        }
+    }
+
+    snd_pcm_uframes_t buffer_size = 0u, period_size = 0u;
+    if (snd_pcm_get_params(pvt->ocard, &buffer_size, &period_size) < 0 || !period_size) {
+        period_size = 160u;
+    }
+
+    /* Fixed, stack-allocated silence block: this runs on a recovery path, so it
+     * must not depend on the heap. Written repeatedly until the pair starts. */
+    static const snd_pcm_uframes_t SILENCE_FRAMES = 320u;
+    int16_t silence[320 * 2] = {0};
+
+    const unsigned int chans = pvt->ocard_channels ? pvt->ocard_channels : 1u;
+    const snd_pcm_uframes_t chunk = (chans > 2u) ? (SILENCE_FRAMES / chans) : SILENCE_FRAMES;
+
+    /* keep writing silence until the pair auto-starts (start_threshold) */
+    for (int i = 0; i < 8 && snd_pcm_state(pvt->ocard) != SND_PCM_STATE_RUNNING; ++i) {
+        const snd_pcm_sframes_t w = snd_pcm_mmap_writei(pvt->ocard, silence, chunk);
+        if (w < 0) {
+            if (w == -EPIPE || w == -ESTRPIPE) {
+                snd_pcm_prepare(pvt->ocard);
+                continue;
+            }
+            if (w == -EAGAIN) {
+                continue;
+            }
+            ast_log(LOG_ERROR, "[%s][ALSA] Priming playback failed: %s\n", PVT_ID(pvt), snd_strerror((int)w));
+            break;
+        }
+    }
+
+    if (snd_pcm_state(pvt->icard) == SND_PCM_STATE_PREPARED) {
+        const int err = snd_pcm_start(pvt->icard);
+        if (err < 0) {
+            ast_log(LOG_ERROR, "[%s][ALSA] Unable to start capture stream: %s\n", PVT_ID(pvt), snd_strerror(err));
+            return;
+        }
+    }
+
+    /* Report what actually happened - a prepare()/start() that returned success
+     * does not by itself mean the pair is running. */
+    const snd_pcm_state_t ist = snd_pcm_state(pvt->icard);
+    const snd_pcm_state_t ost = snd_pcm_state(pvt->ocard);
+    if (ist != SND_PCM_STATE_RUNNING || ost != SND_PCM_STATE_RUNNING) {
+        ast_log(LOG_WARNING, "[%s][ALSA] PCM still not running after recovery - capture:%s playback:%s\n", PVT_ID(pvt),
+                snd_pcm_state_name(ist), snd_pcm_state_name(ost));
+        return;
+    }
+
+    ast_verb(4, "[%s][ALSA] PCM primed and started - capture:%s playback:%s\n", PVT_ID(pvt), snd_pcm_state_name(ist), snd_pcm_state_name(ost));
+}
+
 void pvt_on_create_1st_channel(struct pvt* pvt)
 {
     const struct ast_format* const fmt = pvt_get_audio_format(pvt);
     const size_t silence_buf_size      = 2u * pvt_get_audio_frame_size(PTIME_PLAYBACK, fmt);
     pvt->silence_buf                   = ast_calloc(1, silence_buf_size + AST_FRIENDLY_OFFSET);
+
+    pcm_prime_and_start(pvt);
 
     if (CONF_SHARED(pvt, multiparty)) {
         if (CONF_UNIQ(pvt, uac) > TRIBOOL_FALSE) {

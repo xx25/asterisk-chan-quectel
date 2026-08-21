@@ -509,23 +509,16 @@ static struct ast_frame* channel_read_uac(struct cpvt* cpvt, struct pvt* pvt, si
 
     const snd_pcm_state_t state = snd_pcm_state(pvt->icard);
     switch (state) {
-        case SND_PCM_STATE_XRUN: {
-            const int res = snd_pcm_prepare(pvt->ocard);
-            if (res) {
-                ast_log(LOG_ERROR, "[%s][ALSA][PLAYBACK] Prepare failed - err:'%s'\n", PVT_ID(pvt), snd_strerror(res));
-            }
-        }
-
-        case SND_PCM_STATE_SETUP: {
-            const int res = snd_pcm_prepare(pvt->icard);
-            if (res) {
-                ast_log(LOG_ERROR, "[%s][ALSA][CAPTURE] Prepare failed - state:%s err:'%s'\n", PVT_ID(pvt), snd_pcm_state_name(state), snd_strerror(res));
-            }
-
-            return NULL;
-        }
-
+        case SND_PCM_STATE_XRUN:
+        case SND_PCM_STATE_SETUP:
         case SND_PCM_STATE_PREPARED:
+            /* prepare() alone leaves the pair idle: prime playback, then start */
+            pcm_prime_and_start(pvt);
+            if (snd_pcm_state(pvt->icard) != SND_PCM_STATE_RUNNING) {
+                return NULL;
+            }
+            break;
+
         case SND_PCM_STATE_RUNNING:
             break;
 

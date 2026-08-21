@@ -214,6 +214,7 @@ const char* pvt_str_call_dir(const struct pvt* pvt);
 
 void pvt_get_status(const struct pvt* const pvt, struct ast_json* status);
 
+void pcm_prime_and_start(struct pvt* pvt);
 void pvt_on_create_1st_channel(struct pvt* pvt);
 void pvt_on_remove_last_channel(struct pvt* pvt);
 void pvt_reload(restate_time_t when);

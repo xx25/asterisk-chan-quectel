@@ -111,9 +111,35 @@ static int reopen_audio_port(struct pvt* pvt)
     return (pvt->audio_fd > 0);
 }
 
-static void pcm_show_playback_state(struct pvt* const pvt) { pcm_show_state(4, "PLAYBACK", PVT_ID(pvt), pvt->ocard); }
+static void pcm_show_playback_state(struct pvt* const pvt)
+{
+    pcm_show_state(4, "PLAYBACK", PVT_ID(pvt), pvt->ocard);
 
-static void pcm_show_capture_state(struct pvt* const pvt) { pcm_show_state(4, "CAPTURE", PVT_ID(pvt), pvt->icard); }
+    if (CONF_UNIQ(pvt, uac) > TRIBOOL_FALSE && !PVT_NO_CHANS(pvt) && pvt->ocard) {
+        const snd_pcm_state_t st = snd_pcm_state(pvt->ocard);
+        if (st != SND_PCM_STATE_RUNNING) {
+            ast_log(LOG_NOTICE, "[%s][ALSA][PLAYBACK] Stream not running (%s) during a call - restarting\n", PVT_ID(pvt), snd_pcm_state_name(st));
+            pcm_prime_and_start(pvt);
+        }
+    }
+}
+
+static void pcm_show_capture_state(struct pvt* const pvt)
+{
+    pcm_show_state(4, "CAPTURE", PVT_ID(pvt), pvt->icard);
+
+    /* Safety net: with a call up, a capture stream that is not RUNNING can never
+     * recover on its own - its poll descriptor is the channel fd, so Asterisk
+     * stops calling channel_read_uac() and nothing ever restarts the stream.
+     * This task runs from the monitor thread, independent of that fd. */
+    if (CONF_UNIQ(pvt, uac) > TRIBOOL_FALSE && !PVT_NO_CHANS(pvt) && pvt->icard) {
+        const snd_pcm_state_t st = snd_pcm_state(pvt->icard);
+        if (st != SND_PCM_STATE_RUNNING) {
+            ast_log(LOG_NOTICE, "[%s][ALSA][CAPTURE] Stream not running (%s) during a call - restarting\n", PVT_ID(pvt), snd_pcm_state_name(st));
+            pcm_prime_and_start(pvt);
+        }
+    }
+}
 
 static int pcm_show_playback_state_taskproc(void* tpdata) { return PVT_TASKPROC_TRYLOCK_AND_EXECUTE(tpdata, pcm_show_playback_state); }
 
