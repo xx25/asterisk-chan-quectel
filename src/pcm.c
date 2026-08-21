@@ -219,7 +219,15 @@ int pcm_init(const char* dev, snd_pcm_stream_t stream, const struct ast_format* 
             goto alsa_fail;
         }
 
-        ast_debug(2, "[ALSA][%s] Stop threshold: %lu, free: %lu\n", stream_str, stop_threshold, buffer_size - stop_threshold);
+        /* Silence-fill (below) keeps the ring populated when Asterisk has nothing
+         * to send - e.g. while the call is still ringing. Stopping the stream at
+         * buffer_size-period_size defeats that: the stream XRUNs on the first gap
+         * and nothing ever restarts it, so the far end hears nothing for the whole
+         * call. Use boundary so the stream never auto-stops. */
+        if (boundary > 0u) {
+            stop_threshold = boundary;
+        }
+        ast_debug(2, "[ALSA][%s] Stop threshold: %lu\n", stream_str, stop_threshold);
         res = snd_pcm_sw_params_set_stop_threshold(handle, swparams, stop_threshold);
         if (res < 0) {
             ast_log(LOG_ERROR, "[ALSA][%s] SW Couldn't set stop threshold: %s\n", stream_str, snd_strerror(res));
