@@ -105,11 +105,13 @@ void pvt_disconnect(struct pvt* pvt)
 {
     if (!PVT_NO_CHANS(pvt)) {
         struct cpvt* cpvt;
-        AST_LIST_TRAVERSE(&(pvt->chans), cpvt, entry) {
+        /* SAFE: cpvt_change_state(RELEASED) frees cpvt and unlinks it from pvt->chans */
+        AST_LIST_TRAVERSE_SAFE_BEGIN(&(pvt->chans), cpvt, entry) {
             at_hangup_immediately(cpvt, AST_CAUSE_NORMAL_UNSPECIFIED);
             CPVT_RESET_FLAG(cpvt, CALL_FLAG_NEED_HANGUP);
             cpvt_change_state(cpvt, CALL_STATE_RELEASED, AST_CAUSE_NORMAL_UNSPECIFIED);
         }
+        AST_LIST_TRAVERSE_SAFE_END;
     }
 
     if (pvt->initialized) {
@@ -737,9 +739,11 @@ int pvt_taskproc_lock_and_execute(struct pvt_taskproc_data* ptd, void (*task_exe
         return 0;
     }
 
-    ast_debug(5, "[%s][%s] Task executing\n", PVT_ID(ptd->pvt), S_OR(task_name, "UNKNOWN"));
+    /* task_exe may free ptd (response_taskproc does): do not touch ptd after it */
+    struct pvt* const pvt = ptd->pvt;
+    ast_debug(5, "[%s][%s] Task executing\n", PVT_ID(pvt), S_OR(task_name, "UNKNOWN"));
     task_exe(ptd);
-    ast_debug(6, "[%s][%s] Task executed\n", PVT_ID(ptd->pvt), S_OR(task_name, "UNKNOWN"));
+    ast_debug(6, "[%s][%s] Task executed\n", PVT_ID(pvt), S_OR(task_name, "UNKNOWN"));
     return 0;
 }
 
